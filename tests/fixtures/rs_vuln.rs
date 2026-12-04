@@ -92,6 +92,10 @@ fn main() {
     // Service bound to all interfaces.
     let _listener = TcpListener::bind("0.0.0.0:8080"); // BIND001
     let _local = TcpListener::bind("127.0.0.1:8080"); // safe
+
+    // JWT decoded without verification (jsonwebtoken crate).
+    let _jwt = dangerous_insecure_decode::<Claims>(&token); // JWT001
+    let _jwt_none = decode::<Claims>(&token, &DecodingKey::from_secret(b"secret"), &Validation::new(Algorithm::None)); // JWT001
 }
 
 async fn download(path: web::Path<String>) {
