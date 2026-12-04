@@ -27,6 +27,11 @@ fn main() {
     // Certificate verification stays on (TLS001).
     let _client = reqwest::Client::builder().danger_accept_invalid_certs(false).build().unwrap();
 
+    // A verified JWT decode stays silent (JWT001).
+    let jwt_token = std::env::var("TOKEN").unwrap();
+    let jwt_key = DecodingKey::from_secret(std::env::var("JWT_SECRET").unwrap().as_bytes());
+    let _jwt = decode::<Claims>(&jwt_token, &jwt_key, &Validation::new(Algorithm::HS256));
+
     // Hashes of static data, not passwords, stay silent (CRY001/CRY002/CRY006).
     let _sum = md5::compute(b"logo.png");
     let _sha = Sha1::digest(b"static-pepper");
