@@ -334,7 +334,8 @@ EXPECTED = {
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001",
+                   "JWT001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005"},
 }
 
@@ -353,7 +354,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (277 of 302 supported pairs).
+# 2026-12-04 against current main (278 of 303 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -389,6 +390,7 @@ PINNED_MATRIX = {
     ("EVAL006", "py"), ("EVAL009", "php"), ("EXC001", "js"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
     ("HDR001", "go"), ("HDR001", "js"), ("HDR001", "php"), ("HDR001", "py"),
     ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
+    ("JWT001", "rs"),
     ("JWT002", "go"), ("JWT002", "js"), ("JWT002", "php"), ("JWT002", "py"),
     ("JWT002", "rb"), ("KUB001", "yaml"), ("KUB002", "yaml"), ("KUB003", "yaml"),
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
@@ -3457,6 +3459,100 @@ class TestFixtures(unittest.TestCase):
             "func f(t string) {\n"
             "\t_ = \"jwt.ParseUnverified(t, claims)\"\n"
             "\t_ = \"jwt.Parse(t, nil)\"\n"
+            "}\n")
+        self.assertEqual(string_only, [],
+                         "string-only JWT calls must stay silent")
+
+    def test_issue471_jwt001_rs(self):
+        """Issue #471: JWT001 ported to Rust — dangerous_insecure_decode
+        always flags (with or without the ::<Claims> turbofish, and
+        with a jsonwebtoken:: prefix), Validation::new(Algorithm::None)
+        flags (including a call split across lines), while a verified
+        decode with an explicit algorithm allowlist and decode_header
+        (header peeking) stay silent, as do comment-only and
+        string-only mentions."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def jwt_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".rs", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "JWT001"]
+            finally:
+                os.unlink(path)
+
+        header = ("use jsonwebtoken::{decode, dangerous_insecure_decode,"
+                  " decode_header, DecodingKey, Validation, Algorithm};\n"
+                  "\n")
+
+        insecure = jwt_findings(
+            header +
+            "fn f(token: &str) {\n"
+            "    let _a = dangerous_insecure_decode::<Claims>(token);\n"
+            "    let _b = jsonwebtoken::dangerous_insecure_decode::<Claims>(token);\n"
+            "    let _c = dangerous_insecure_decode(token);\n"
+            "}\n")
+        self.assertEqual(len(insecure), 3,
+                         "dangerous_insecure_decode must fire once per "
+                         "call")
+        self.assertEqual([f.line for f in insecure], [4, 5, 6])
+        self.assertEqual(insecure[0].severity, "high",
+                         "JWT001 must be high")
+
+        alg_none = jwt_findings(
+            header +
+            "fn f(token: &str, key: &DecodingKey) {\n"
+            "    let _c = decode::<Claims>(token, key, &Validation::new(Algorithm::None));\n"
+            "}\n")
+        self.assertEqual(len(alg_none), 1,
+                         "Validation::new(Algorithm::None) must fire "
+                         "exactly once")
+        self.assertEqual(alg_none[0].line, 4)
+
+        multiline_none = jwt_findings(
+            header +
+            "fn f(token: &str, key: &DecodingKey) {\n"
+            "    let _c = decode::<Claims>(\n"
+            "        token,\n"
+            "        key,\n"
+            "        &Validation::new(Algorithm::None),\n"
+            "    );\n"
+            "}\n")
+        self.assertEqual(len(multiline_none), 1,
+                         "multiline Algorithm::None call must fire once")
+        self.assertEqual(multiline_none[0].line, 7,
+                         "multiline call must report at the "
+                         "Validation::new line")
+
+        verified = jwt_findings(
+            header +
+            "fn f(token: &str, key: &DecodingKey) {\n"
+            "    let _d = decode::<Claims>(token, key, &Validation::new(Algorithm::HS256));\n"
+            "    let _e = decode_header(token);\n"
+            "}\n")
+        self.assertEqual(verified, [],
+                         "verified decode and decode_header must stay "
+                         "silent")
+
+        comment_only = jwt_findings(
+            header +
+            "// dangerous_insecure_decode::<Claims>(token) is dangerous\n"
+            "fn f(token: &str) {\n"
+            "    let _ = token;\n"
+            "}\n")
+        self.assertEqual(comment_only, [],
+                         "comment-only dangerous_insecure_decode must "
+                         "stay silent")
+
+        string_only = jwt_findings(
+            header +
+            "fn f(token: &str) {\n"
+            "    let _ = \"dangerous_insecure_decode::<Claims>(token)\";\n"
+            "    let _ = \"Validation::new(Algorithm::None)\";\n"
             "}\n")
         self.assertEqual(string_only, [],
                          "string-only JWT calls must stay silent")
