@@ -6,6 +6,15 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **JWT001 ported to Rust (fixes #471)** — flags
+  `dangerous_insecure_decode` (with or without the `::<Claims>`
+  turbofish) and `decode` called with
+  `Validation::new(Algorithm::None)` in the `jsonwebtoken` crate.
+  A verified `decode` with an explicit algorithm allowlist and
+  `decode_header` (header peeking) stay silent, as do comment-only
+  and string-only mentions. Rust fixtures extended and covered by
+  selftest.
+
 - **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
   `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
   expression (tainted variable, direct source, `#{...}` interpolation, or
