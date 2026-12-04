@@ -6575,6 +6575,10 @@ def rule_CORS001(ctx):
 
 _JWT_GO_UNVERIFIED = re.compile(r"\bParseUnverified\s*\(")
 _JWT_GO_PARSE = re.compile(r"(?:[A-Za-z_]\w*\.)?(Parse(?:WithClaims)?)\s*\(")
+_JWT_RS_UNVERIFIED = re.compile(
+    r"\bdangerous_insecure_decode\s*(?:::\s*<[^>]*>)?\s*\(")
+_JWT_RS_ALG_NONE = re.compile(
+    r"\bValidation\s*::\s*new\s*\(\s*Algorithm\s*::\s*None\s*\)")
 
 
 def _jwt_go_call_args(text, open_idx):
@@ -6719,10 +6723,41 @@ def _jwt001_go(ctx):
     return out
 
 
+def _jwt001_rs(ctx):
+    """Rust (jsonwebtoken crate): dangerous_insecure_decode never
+    verifies, and Validation::new(Algorithm::None) disables signature
+    checking. A verified decode with an explicit algorithm allowlist
+    stays silent, as does decode_header (header peeking)."""
+    code = [_rs_strip_strings(_code_line(line, "rs"))
+            for line in ctx.lines]
+    text = "\n".join(code)
+    out = []
+    for m in _JWT_RS_UNVERIFIED.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT decoded without verification", line,
+            "dangerous_insecure_decode() decodes the token without "
+            "checking its signature at all, so anyone can forge claims "
+            "(e.g. admin=true) and be trusted as that user.",
+            "Always verify with jsonwebtoken::decode() and an explicit "
+            "algorithms allowlist."))
+    for m in _JWT_RS_ALG_NONE.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT decoded without verification", line,
+            "Validation::new(Algorithm::None) disables signature "
+            "checking — any forged token is accepted as genuine.",
+            "Always verify with jsonwebtoken::decode() and an explicit "
+            "algorithms allowlist."))
+    return out
+
+
 def rule_JWT001(ctx):
     """JWT decoded without verification."""
     if ctx.lang == "go":
         return _jwt001_go(ctx)
+    if ctx.lang == "rs":
+        return _jwt001_rs(ctx)
     pats = {
         "js": [r"(?i)\bjwt\.decode\s*\("],
         "py": [r"(?i)\bjwt\.decode\s*\("],
@@ -11618,7 +11653,7 @@ RULES = [
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
-    ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
+    ("JWT001", ("js", "py", "php", "go", "rs"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
     ("DBG001", ("js", "py", "go", "php"), rule_DBG001),
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
