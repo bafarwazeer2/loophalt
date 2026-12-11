@@ -1,4 +1,4 @@
-# Vulnerable Terraform fixture — TF001..TF004 must each fire.
+# Vulnerable Terraform fixture — TF001..TF004 and TF008 must each fire.
 resource "aws_s3_bucket" "uploads" {
   bucket = "my-uploads"
   acl    = "public-read"
@@ -41,3 +41,20 @@ resource "local_file" "k" {
 }
 aws_key = "AKIAIOSFODNN7REALKEY"
 provider_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+resource "aws_ebs_volume" "data" {
+  availability_zone = "us-east-1a"
+  encrypted         = false
+}
+
+resource "aws_instance" "web" {
+  ami           = "ami-123"
+  instance_type = "t3.micro"
+  root_block_device {
+    encrypted = false
+  }
+  ebs_block_device {
+    device_name = "/dev/sdf"
+    encrypted   = false
+  }
+}
