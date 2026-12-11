@@ -385,6 +385,11 @@ CACHE_VERSION = 139
 # RazorLight / Scriban / RazorEngine renders of a user-controlled
 # template string are now reported.
 CACHE_VERSION = 140
+# v141: new rule TF008 checks Terraform files (issue #976), so
+# previously silent aws_ebs_volume / aws_instance block-device
+# encrypted = false opt-outs are now reported and caches need
+# rescanning.
+CACHE_VERSION = 141
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -20889,6 +20894,111 @@ def rule_TF004(ctx):
     return out
 
 
+_TF008_RESOURCE = re.compile(
+    r'\bresource\s+"(aws_ebs_volume|aws_instance)"\s+"[^"]*"\s*\{')
+_TF008_BLOCK_DEVICE = re.compile(
+    r"\b(root_block_device|ebs_block_device)\s*\{")
+_TF008_ENCRYPTED_FALSE = re.compile(r"(?<![\w])encrypted\s*=\s*false\b")
+
+
+def _tf_strip_comment(line):
+    """Line with a trailing # or // comment removed (string-aware)."""
+    in_str = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "#" or line.startswith("//", i):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _tf_brace_delta(text):
+    """Net { } depth change of a fragment, ignoring braces in strings."""
+    depth = 0
+    in_str = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return depth
+
+
+def rule_TF008(ctx):
+    """EBS volume / instance block device with encryption off.
+
+    Fires on `encrypted = false` inside an aws_ebs_volume resource
+    or an aws_instance root_block_device/ebs_block_device block
+    (issue #976), mirroring TF003's RDS check. `encrypted = true`,
+    an absent attribute (the account default may encrypt), other
+    resources, commented lines and the text inside a string stay
+    silent. Block context is tracked by brace depth, so a nested
+    block that closes stops applying to what follows.
+    """
+    out = []
+    stack = []  # (kind, brace depth just inside that block)
+    depth = 0
+    for i, raw in enumerate(ctx.lines, 1):
+        line = _tf_strip_comment(raw)
+        if not line.strip():
+            continue
+        headers = []
+        for m in _TF008_RESOURCE.finditer(line):
+            headers.append((m.start(), m.end(), m.group(1)))
+        for m in _TF008_BLOCK_DEVICE.finditer(line):
+            headers.append((m.start(), m.end(), "block_device"))
+        headers.sort()
+        # Contexts opening on this line count for an attribute that
+        # follows them on the same line (single-line blocks).
+        kinds = [kind for kind, _ in stack]
+        for m in _TF008_ENCRYPTED_FALSE.finditer(line):
+            if line[:m.start()].count('"') % 2:
+                continue  # inside a string literal
+            active = kinds + [kind for start, _end, kind in headers
+                              if start < m.start()]
+            if "aws_ebs_volume" in active or (
+                    "aws_instance" in active
+                    and "block_device" in active):
+                out.append(ctx.hit(
+                    "TF008", "medium",
+                    "EBS volume encryption disabled", i,
+                    "encrypted = false leaves the EBS volume, its "
+                    "snapshots and backups unencrypted at rest — "
+                    "anyone with storage-layer access reads the "
+                    "data directly.",
+                    "Set encrypted = true (or drop the attribute "
+                    "and enable EBS encryption by default for the "
+                    "account) and recreate the volume from an "
+                    "encrypted snapshot."))
+                break
+        for _start, end, kind in headers:
+            stack.append((kind, depth + _tf_brace_delta(line[:end])))
+        depth += _tf_brace_delta(line)
+        while stack and depth < stack[-1][1]:
+            stack.pop()
+    return out
+
+
 def _yaml_scalar_text(text, quote=None):
     """Strip an inline comment without treating quoted # text as a comment."""
     pos = 0
@@ -21437,6 +21547,7 @@ RULES = [
     ("TF002", ("tf",), rule_TF002),
     ("TF003", ("tf",), rule_TF003),
     ("TF004", ("tf",), rule_TF004),
+    ("TF008", ("tf",), rule_TF008),
     ("KUB001", ("yaml",), rule_KUB001),
     ("KUB002", ("yaml",), rule_KUB002),
     ("KUB003", ("yaml",), rule_KUB003),
@@ -21494,7 +21605,7 @@ RULE_CWE = {
     # wildcard IAM (CWE-284), privileged containers (CWE-250),
     # unpinned images (CWE-829).
     "TF001": "CWE-732", "TF002": "CWE-200", "TF003": "CWE-311",
-    "TF004": "CWE-284", "KUB001": "CWE-250", "KUB002": "CWE-250",
+    "TF004": "CWE-284", "TF008": "CWE-311", "KUB001": "CWE-250", "KUB002": "CWE-250",
     "KUB003": "CWE-200", "KUB004": "CWE-829", "KUB007": "CWE-693",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
@@ -24438,6 +24549,11 @@ def suggest_fix(finding, lines, lang=None):
                 return raw, raw.replace(a, '"private"'), \
                     "existing objects keep their ACLs — audit the " \
                     "bucket after applying"
+    if rid == "TF008" and "encrypted" in raw:
+        new = re.sub(r"(?<![\w])(encrypted\s*=\s*)false\b", r"\1true", raw)
+        if new != raw:
+            return raw, new, ("Terraform will recreate the volume "
+                              "from an encrypted snapshot")
     if rid == "TF003" and "storage_encrypted" in raw:
         new = re.sub(r"(storage_encrypted\s*=\s*)false\b", r"\1true", raw)
         if new != raw:
