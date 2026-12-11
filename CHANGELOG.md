@@ -6,6 +6,18 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **TF008 — Terraform EBS encryption disabled (fixes #976)** —
+  `encrypted = false` inside an `aws_ebs_volume` resource or an
+  `aws_instance` `root_block_device`/`ebs_block_device` block now
+  fires TF008 (medium, CWE-311), mirroring TF003's RDS check: the
+  volume, its snapshots and backups sit unencrypted at rest.
+  `encrypted = true`, an absent attribute (the account default may
+  encrypt), other resources, commented lines and the text inside a
+  string stay silent; block context is tracked by brace depth.
+  Terraform fixtures extended and covered by selftest
+  (418 of 431 supported pairs pinned);
+  `scan --rules` lists TF008 with `tf`; `CACHE_VERSION` 141.
+
 - **SSTI001 ported to C# (fixes #705)** — `engine.CompileRenderStringAsync(key, template, model)` (RazorLight, the template is the 2nd argument), `engine.CompileRenderAsync(key, model)` with a dynamic key, `Scriban.Template.Parse(template)` and `Engine.Razor.RunCompile / Parse(template, ...)` (RazorEngine) now fire SSTI001 (high, CWE-1336) when the template argument is tainted, concatenated or `$""`-interpolated. A fixed literal template stays silent, as does user data passed only as the model. C# fixtures extended and covered by selftest; `scan --rules` lists SSTI001 with `js,py,go,php,rb,rs,cs`; `CACHE_VERSION` 140.
 
 - **CORS002 ported to C# (fixes #781)** — ASP.NET Core CORS policies
